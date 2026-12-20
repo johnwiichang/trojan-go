@@ -29,6 +29,7 @@ type Client struct {
 	reuseSession  bool
 	fingerprint   string
 	helloID       utls.ClientHelloID
+	helloSpec     func() *utls.ClientHelloSpec
 	keyLogger     io.WriteCloser
 	underlay      tunnel.Client
 }
@@ -58,7 +59,14 @@ func (c *Client) DialConn(_ *tunnel.Address, overlay tunnel.Tunnel) (tunnel.Conn
 			InsecureSkipVerify: !c.verify,
 			KeyLogWriter:       c.keyLogger,
 		}, c.helloID)
+		if c.helloSpec != nil {
+			if err := tlsConn.ApplyPreset(c.helloSpec()); err != nil {
+				conn.Close()
+				return nil, common.NewError("tls failed to apply fingerprint preset").Base(err)
+			}
+		}
 		if err := tlsConn.Handshake(); err != nil {
+			conn.Close()
 			return nil, common.NewError("tls failed to handshake with remote server").Base(err)
 		}
 		return &transport.Conn{
@@ -88,14 +96,18 @@ func NewClient(ctx context.Context, underlay tunnel.Client) (*Client, error) {
 	cfg := config.FromContext(ctx, Name).(*Config)
 
 	helloID := utls.ClientHelloID{}
+	var helloSpec func() *utls.ClientHelloSpec
 	if cfg.TLS.Fingerprint != "" {
 		switch cfg.TLS.Fingerprint {
 		case "firefox":
-			helloID = utls.HelloFirefox_Auto
+			helloID = utls.HelloCustom
+			helloSpec = newFirefox162Spec
 		case "chrome":
-			helloID = utls.HelloChrome_Auto
+			helloID = utls.HelloCustom
+			helloSpec = newChrome159Spec
 		case "ios":
-			helloID = utls.HelloIOS_Auto
+			helloID = utls.HelloCustom
+			helloSpec = newIOS27Spec
 		default:
 			return nil, common.NewError("invalid fingerprint " + cfg.TLS.Fingerprint)
 		}
@@ -115,6 +127,7 @@ func NewClient(ctx context.Context, underlay tunnel.Client) (*Client, error) {
 		sessionTicket: cfg.TLS.ReuseSession,
 		fingerprint:   cfg.TLS.Fingerprint,
 		helloID:       helloID,
+		helloSpec:     helloSpec,
 	}
 
 	if cfg.TLS.CertPath != "" {
